@@ -1,0 +1,13 @@
+{
+  "name": "DUOQUEST — Two minds. One game.",
+  "short_name": "DUOQUEST",
+  "description": "Private two-player games: answer privately, reveal together.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#241b4d",
+  "theme_color": "#241b4d",
+  "icons": [
+    { "src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

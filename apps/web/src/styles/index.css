@@ -1,0 +1,91 @@
+@import '@fontsource-variable/nunito';
+@import '@fontsource-variable/baloo-2';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --c-ink: 32 24 66;
+  --c-surface: 246 244 255;
+  --c-card: 255 255 255;
+  --c-primary: 76 49 176;
+  --c-violet: 139 92 246;
+  --c-cyan: 34 197 235;
+  --c-coral: 251 113 133;
+  --c-sunny: 250 204 21;
+  --c-mint: 52 211 153;
+  --c-muted: 108 102 144;
+  --c-line: 226 222 245;
+  --text-scale: 1;
+}
+
+[data-theme='dark'] {
+  --c-ink: 240 238 255;
+  --c-surface: 26 20 54;
+  --c-card: 38 30 74;
+  --c-primary: 167 139 250;
+  --c-violet: 167 139 250;
+  --c-cyan: 103 232 249;
+  --c-coral: 253 164 175;
+  --c-sunny: 253 224 71;
+  --c-mint: 110 231 183;
+  --c-muted: 178 172 214;
+  --c-line: 66 56 112;
+}
+
+html {
+  font-size: calc(16px * var(--text-scale));
+}
+
+body {
+  @apply bg-surface text-ink font-body antialiased;
+  background-image:
+    radial-gradient(60rem 32rem at 110% -10%, rgb(var(--c-violet) / 0.14), transparent 60%),
+    radial-gradient(48rem 30rem at -20% 110%, rgb(var(--c-cyan) / 0.12), transparent 60%);
+  background-attachment: fixed;
+  min-height: 100dvh;
+}
+
+/* Focus visibility — never colour alone */
+:focus-visible {
+  outline: 3px solid rgb(var(--c-cyan));
+  outline-offset: 2px;
+  border-radius: 0.5rem;
+}
+
+@layer components {
+  .dq-card {
+    @apply bg-card rounded-blob shadow-card border border-line/70;
+  }
+  .dq-label {
+    @apply block text-sm font-bold text-muted mb-1.5;
+  }
+  .dq-input {
+    @apply w-full rounded-2xl border-2 border-line bg-card px-4 py-3 text-base font-semibold
+      placeholder:text-muted/60 focus:border-violet focus:outline-none transition-colors;
+    min-height: 48px;
+  }
+  .dq-chip {
+    @apply inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold uppercase tracking-wide;
+  }
+}
+
+/* Reduced motion: honour OS preference and the in-app toggle */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+[data-reduced-motion='true'] *, [data-reduced-motion='true'] *::before, [data-reduced-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+.sr-only-focusable:not(:focus):not(:focus-within) {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+}

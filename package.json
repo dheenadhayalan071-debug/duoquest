@@ -1,0 +1,29 @@
+{
+  "name": "duoquest",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "DUOQUEST — two minds, one game. A private two-player social gaming platform.",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w apps/web",
+    "build": "npm run build -w packages/game-schema && npm run build -w apps/web",
+    "preview": "npm run preview -w apps/web",
+    "test": "npm run test -w packages/game-schema && npm run test -w apps/web",
+    "test:sql": "node scripts/sql-test.mjs",
+    "test:e2e": "playwright test",
+    "typecheck": "npm run typecheck -w packages/game-schema && npm run typecheck -w apps/web",
+    "lint": "npm run lint -w apps/web",
+    "generate:seed": "node --experimental-strip-types scripts/generate-seed.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.2.17",
+    "@playwright/test": "^1.49.0"
+  }
+}

@@ -1,0 +1,922 @@
+DUOQUEST
+FULL PRODUCT & ENGINEERING SPECIFICATION
+Two minds. One game. Endless possibilities.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 2
+Product: DUOQUEST multiplayer social gaming platform
+Version: 1.0 — Architecture baseline
+Date: 4 December 2026
+Status: Approved product direction / implementation blueprint
+Prepared as the single source of truth for product design, engineering, QA and deployment. This document
+specifies the intended production system; it is not a claim that the application has already been implemented or
+deployed.
+CONFIDENTIAL  PRODUCT WORKING DOCUMENT
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 3
+Document map
+01. Executive summary and product principles
+02. Locked decisions and scope
+03. User journeys and room lifecycle
+04. Game catalogue and game-engine rules
+05. Feature inventory
+06. UX, interface and design system
+07. System architecture
+08. Data model and SQL schema
+09. Security, privacy and abuse prevention
+10. Realtime protocol and synchronization
+11. API and server-side contracts
+12. Frontend architecture and repository structure
+13. Analytics, observability and operations
+14. QA strategy and acceptance criteria
+15. Deployment and environment configuration
+16. Delivery roadmap and backlog
+17. Risks, trade-offs and decisions
+Appendix A. Example custom challenge payload
+Appendix B. Release checklist
+How to use this specification
+Product/design should use Sections 1–6. Engineering should implement Sections 7–12. QA and operations should use
+Sections 13–17 and the appendices. Any change to locked decisions should be recorded as an architecture decision
+rather than silently changing implementation assumptions.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 4
+01. Executive summary and product principles
+DUOQUEST is a playful, private, two-player web gaming platform. Each player uses a separate device and joins the same
+room through either a short room code or a private invitation link. Players use nicknames rather than mandatory accounts.
+The platform combines structured game modes with player-created content.
+Product promise
+Turn a quiet evening into a shared activity: choose a mode, join a room, answer independently, reveal together, investigate
+a fictional case or make imaginative decisions.
+Product principles
+ Fast start: a room should be playable in under one minute from the home screen.
+ Fair reveal: private answers stay hidden until the round's reveal condition is met.
+ Two-player first: every core flow is optimized for exactly two participants; group play is a later extension.
+ Creator-led content: users can create, preview, edit and reuse their own prompts and scenarios.
+ Safe by design: no public discovery of private rooms, no location sharing, no open chat by default, and controls to report or
+exit.
+ Resilient realtime: reconnects must restore authoritative room state without duplicating answers or scores.
+ Mobile-first: controls must be comfortable on small screens and usable with keyboard and assistive technology.
+Success metrics
+Metric Initial target / definition
+Time to first game Median under 60 seconds from landing to first active round.
+Room join success At least 98% of valid joins succeed in supported production conditions.
+Realtime delivery 95th percentile state update visible to peer within 1.5 seconds under normal network conditions.
+Round completion Share of started rounds where both players submit and reach reveal.
+Session depth Completed rounds and game modes per session; monitor, do not optimize for unhealthy time spent.
+Reliability No duplicate accepted submissions; recoverable disconnects; monitored error rate.
+02. Locked decisions and scope
+Decision area Approved direction Engineering implication
+Joining Room code AND private invitation link Both resolve to the same room-join service; code is short-lived or
+protected by room expiry.
+Identity Custom nickname Guest session token identifies a player; nickname is display
+metadata, not authentication.
+Accounts No mandatory registration Use anonymous session credentials; optional account linking can
+be a later phase.
+Content Custom-created challenges Creator/editor, validation, moderation and content versioning are
+core capabilities.
+Devices Separate phones / browsers Realtime channel, authoritative backend state and reconnect
+handling are required.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 5
+Decision area Approved direction Engineering implication
+Platform Responsive web app / PWA-ready Installability and offline shell can be added without native app
+dependency.
+Visual style Playful Bright accent palette, friendly typography, expressive illustrations
+and clear interaction states.
+Core stack React + TypeScript + Supabase + Vercel Supabase Auth/DB/Realtime/Edge Functions; Vercel frontend
+hosting.
+Scope clarification: “every possible feature” is not a finite or testable engineering scope. This specification defines
+a broad, extensible product feature set and separates launch-critical capabilities from later expansions. It avoids
+adding features that create disproportionate privacy, moderation or maintenance risk.
+Explicit non-goals for the first public release
+ Native iOS/Android apps; ship responsive web/PWA first.
+ Public social network, public profiles or searchable room directory.
+ Voice/video calling, live location, contact import or unrestricted direct messaging.
+ Real-money wagering, cash prizes, purchasable competitive advantage or gambling mechanics.
+ AI-generated user-facing content without review, safety filtering and clear labeling.
+03. User journeys and room lifecycle
+Primary journey: host
+ Open DUOQUEST and choose Create room.
+ Enter nickname; choose room visibility (private by default), optional room title and settings.
+ Select a built-in mode or create/select a custom game pack.
+ Server creates room, host membership and invitation token; UI displays room code and share link.
+ Wait for the second player; show connection and ready status.
+ Start game when both players are present and ready.
+ Progress rounds through server-validated state transitions.
+ End session; show recap, choices, shared matches, differences and replay options.
+Primary journey: guest
+ Open invitation link or enter room code.
+ Enter nickname and accept room rules.
+ Server validates room status, expiry, capacity and invitation policy.
+ Guest joins and sees host/guest presence and selected game.
+ Guest marks ready; game begins when host starts and both are ready.
+ Submit answers privately; reveal only after both submissions or host-defined timeout policy.
+ Reconnect after temporary network loss and recover current round.
+Room state machine
+WAITING -> READY_CHECK -> IN_GAME -> ROUND_ACTIVE
+ROUND_ACTIVE -> ROUND_REVEAL -> ROUND_ACTIVE (next round)
+ROUND_REVEAL -> GAME_COMPLETE
+Any active state -> PAUSED (recoverable host/network interruption)
+WAITING / READY_CHECK / IN_GAME -> CLOSED or EXPIRED
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 6
+All state transitions must be validated server-side. Clients may request a transition but cannot directly write authoritative
+room status, score, answer ownership or round number.
+Room lifecycle rules
+ Exactly two active player seats per room in v1; a reconnecting player resumes their existing seat.
+ Room codes must be unique among active rooms and generated with sufficient entropy; never use sequential identifiers.
+ Invitation tokens are unguessable, revocable and stored hashed server-side where feasible.
+ Rooms expire after a configurable idle period; completed room data follows retention policy.
+ Host transfer is supported if host disconnects beyond a grace period; both players see the transfer.
+ Either player can leave; host can close room; both can report a player or content item.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 7
+04. Game catalogue and game-engine rules
+Mode A — Choice Battle
+Two players independently choose between two or more options. Answers remain private until both have submitted or a
+configured round deadline expires. Reveal displays both selections, whether they matched, optional explanation and
+next-round controls.
+ Prompt types: binary choice, multi-choice, ranked choice, slider, short text (optional and moderated).
+ Round settings: reveal policy, timer, allow change before lock, explanation visibility, scoring profile.
+ Scoring: default is non-zero-sum. Award completion points; optional match bonus. Never imply a compatibility score is a
+scientific assessment.
+ Content packs: lighthearted, hypothetical, creative, everyday preferences, travel, food, entertainment and custom.
+Mode B — Mystery Files
+A cooperative, fictional investigation. Both players inspect a case brief, collect clues, discuss via their own external
+channel or optional structured notes, select investigative actions and submit a final theory.
+ Case structure: synopsis, cast, locations (fictional), evidence items, branching investigation steps, solution and debrief.
+ Clues unlock from server-side prerequisites; clients cannot unlock hidden clues by editing local state.
+ Investigation actions are selected from authored choices; no real-world crime instruction or actionable evasion content.
+ Scoring rewards evidence coverage, reasoning and completion; avoid punitive timers in the relaxed mode.
+ Each case is versioned so an active session cannot change when its author edits the source pack.
+Mode C — Future Simulator
+Players make sequential or simultaneous choices about fictional shared plans: travel, home design, imaginary ventures,
+hobbies, celebrations and lifestyle preferences.
+ Scenario cards define context, options, optional budget points and consequences.
+ Consequences are authored, transparent and playful; do not present financial or life outcomes as predictions.
+ Support cooperative budget allocation, trade-off rounds and compare-your-priorities recaps.
+ Allow custom scenarios with tags, content warnings and private-by-default sharing.
+Cross-mode game engine
+Engine concept Rule
+Game pack Immutable published version of rounds, prompts, choices, clue graph and scoring configuration.
+Session A live play instance referencing one exact game-pack version.
+Round Atomic unit with status, sequence number, deadline and accepted submissions.
+Submission Idempotent player action tied to round, player seat and revision.
+Reveal Server event emitted only when reveal policy is satisfied.
+Scoring Deterministic server-side function; persist ledger entries, never trust client totals.
+Replay Create a new session from the same pack version; do not reopen a completed session.
+Game engine invariants
+ At most one accepted final submission per player per round unless edits are explicitly enabled before lock.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 8
+ Submission idempotency key prevents duplicate writes after retries.
+ Round reveal is atomic and occurs once.
+ Round sequence and status are monotonic; stale client actions are rejected with current state.
+ Score is derived from server-validated events and can be recomputed from the score ledger.
+ All timeouts use server time, not device clocks.
+05. Feature inventory
+Rooms & invitations
+Create/join by code; invitation URL; copy/share; room title; private default; capacity; expiry; host transfer; kick/ban from
+room; close room; reconnect; ready check; presence; rematch.
+Player identity
+Nickname validation; avatar colour/emoji; guest session; session restore; nickname change before match; report/block
+controls; optional account linking later.
+Game modes
+Choice Battle; Mystery Files; Future Simulator; tutorials; practice/demo mode; random mode; game pack selection; custom
+mode templates.
+Custom content studio
+Create/edit/duplicate/archive packs; prompt builder; answer options; branching clues; scoring rules; preview; validation;
+draft/publish; version history; import/export JSON; private share link.
+Gameplay
+Simultaneous submissions; turn-based rounds; timers; pause/resume; answer lock; reveal animation; skip policy; round
+recap; progress indicator; reconnect recovery; replay.
+Social experience
+Private room reactions (curated emoji only); optional structured notes; shared recap; invite again; favourite packs; no
+unrestricted chat in launch scope.
+Progress & rewards
+Session history; badges; streaks with opt-out; milestones; personal stats; cooperative achievements; cosmetics; no
+pay-to-win.
+Accessibility
+Keyboard navigation; screen-reader labels; focus visibility; reduced motion; contrast targets; scalable text; non-colour-only
+status; captions for any audio.
+Safety & moderation
+Report content/player; block; content warnings; nickname filtering; rate limits; room privacy; abuse review queue;
+remove/share revocation; retention controls.
+Admin & operations
+Feature flags; content moderation console; room lookup by opaque ID; health dashboards; incident log; audit trail; kill
+switches; data export/deletion workflows.
+Growth & distribution
+PWA install prompt; SEO landing pages only for public marketing content; referral invite links; optional share cards without
+exposing private answers.
+Analytics
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 9
+Activation funnel; join failures; round completion; mode popularity; client errors; latency; content reports; retention cohorts
+with privacy controls.
+Feature boundary: build the room/game loop, creator tools, privacy controls and reliability first. Social discovery,
+monetization, AI creation and large-scale community features should be separate product decisions.
+06. UX, interface and design system
+Information architecture
+Route / screen Purpose
+/ Landing page, create/join room, explain how to play.
+/create Nickname, room settings, mode or pack selection.
+/join Room code or invitation resolution, nickname, consent.
+/room/:roomId Lobby, player presence, ready states, game selection.
+/play/:sessionId Game canvas, round state, submission, reveal and progress.
+/studio Custom pack library and creation dashboard.
+/studio/packs/:packId Pack editor, preview, version/publish controls.
+/recap/:sessionId Results, shared moments, replay and invite again.
+/settings Nickname, accessibility, privacy and session controls.
+/admin Restricted moderation and operations console.
+Visual system
+Token Direction
+Brand DUOQUEST; energetic, friendly, curious and playful.
+Primary Deep indigo / violet foundation for contrast.
+Accents Violet, cyan, coral, sunny yellow; use sparingly for state meaning.
+Surface Rounded cards, clear elevation, generous touch targets.
+Typography Readable sans-serif; display face may be expressive but body copy remains highly legible.
+Motion Short celebratory transitions; respect reduced-motion preference.
+Layout Mobile-first single-column gameplay; desktop can use two-panel lobby/studio layouts.
+Tone Playful, concise, inclusive; no pressure, shame or forced intimacy.
+Key interaction rules
+ Minimum 44×44 CSS pixel target for primary touch controls.
+ Show who is expected to act and whether the other player has submitted, without exposing their answer.
+ Use clear states: waiting, submitting, submitted, opponent ready, revealing, reconnecting, error.
+ Disable duplicate submit while request is in flight; retain draft selection after recoverable failure.
+ Never use colour alone to distinguish Player A and Player B; combine label, icon and colour.
+ Provide an accessible text equivalent for animations and result celebrations.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 10
+07. System architecture
+Recommended production topology: browser clients communicate with Supabase Auth for anonymous identity, Supabase
+Postgres for authoritative state, Realtime for event delivery, and Edge Functions or secured RPC functions for privileged
+state transitions. Vercel serves the React application.
+                    Vercel (React + TypeScript)
+                 /             |                \
+          Static app       Supabase Auth     Error reporting
+                                |
+                        Guest session token
+                                |
+                 Supabase Edge Functions / RPC
+                 /             |               \
+          PostgreSQL       Realtime          Rate limits
+       authoritative DB    broadcasts        / validation
+                 |
+          Audit + event tables
+Trust boundaries
+ Browser: untrusted. It can render state and request actions only.
+ Supabase Auth: identity token issuer; anonymous users are still untrusted clients.
+ Postgres/RPC: authoritative enforcement of room membership, seat ownership, status transitions and scoring.
+ Realtime: delivery mechanism, not source of truth. On reconnect, fetch canonical state from Postgres.
+ Vercel: frontend hosting and optional server-side routes; do not expose service-role secrets.
+Recommended implementation choices
+Concern Recommendation
+Frontend React + TypeScript + Vite; React Router; TanStack Query for server state; lightweight local UI state.
+Styling Tailwind CSS with tokenized CSS variables; component primitives; accessible headless controls.
+Backend Supabase project with Auth, Postgres, Realtime and Edge Functions.
+State transitions Postgres functions/RPC for atomic mutations; Edge Functions for orchestration, validation and rate limits.
+Realtime Private room channel; broadcast minimal events; Postgres Changes only where appropriate.
+Validation Zod schemas shared between client and Edge Functions.
+Testing Vitest, React Testing Library, Playwright; SQL policy tests and concurrency tests.
+Deployment Vercel production/preview environments; Supabase staging and production projects.
+08. Data model and SQL schema
+The schema below is a reference baseline. Apply it through Supabase migrations, review against the chosen
+Supabase/Postgres version, and test policies with anonymous and authenticated test users before production.
+Core entities
+Table Purpose / important fields
+profiles id = auth.users.id; nickname; avatar_key; created_at; updated_at.
+rooms id UUID; code_hash; code_display; invite_token_hash; host_player_id; status; settings JSONB; expires_at;
+created_at.
+room_players id UUID; room_id; user_id; seat; nickname_snapshot; presence_state; joined_at; last_seen_at; left_at.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 11
+Table Purpose / important fields
+game_packs id UUID; owner_user_id; title; description; mode; visibility; status; current_version_id; created_at.
+game_pack_versions id UUID; pack_id; version; schema_version; content JSONB; published_at; checksum.
+game_sessions id UUID; room_id; pack_version_id; status; current_round_index; started_at; completed_at.
+game_rounds id UUID; session_id; round_index; status; payload_snapshot; deadline_at; revealed_at.
+round_submissions id UUID; round_id; player_id; payload JSONB; idempotency_key; submitted_at; accepted_at.
+score_ledger id UUID; session_id; player_id; event_type; points_delta; source_event_id; created_at.
+room_events id UUID; room_id; actor_id; event_type; payload JSONB; created_at.
+reports id UUID; reporter_id; target_type; target_id; reason; details; status; created_at.
+audit_logs id UUID; actor_id; action; target_type; target_id; metadata JSONB; created_at.
+SQL migration baseline
+-- Enable required extensions in Supabase migration context.
+create extension if not exists pgcrypto;
+create type public.room_status as enum
+  ('waiting','ready_check','in_game','paused','completed','closed','expired');
+create type public.session_status as enum
+  ('active','paused','completed','abandoned');
+create type public.round_status as enum
+  ('active','revealed','skipped','expired');
+create table public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  nickname text not null check (char_length(nickname) between 2 and 24),
+  avatar_key text not null default 'spark',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create table public.rooms (
+  id uuid primary key default gen_random_uuid(),
+  code_hash text not null unique,
+  code_display text not null,
+  invite_token_hash text unique,
+  host_player_id uuid,
+  status public.room_status not null default 'waiting',
+  settings jsonb not null default '{}'::jsonb,
+  expires_at timestamptz not null default now() + interval '6 hours',
+  created_at timestamptz not null default now()
+);
+create table public.room_players (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  seat smallint not null check (seat in (1,2)),
+  nickname_snapshot text not null check (char_length(nickname_snapshot) between 2 and 24),
+  presence_state text not null default 'online'
+    check (presence_state in ('online','away','disconnected','left')),
+  joined_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  left_at timestamptz,
+  unique(room_id, user_id),
+  unique(room_id, seat)
+);
+alter table public.rooms
+  add constraint rooms_host_player_fk
+  foreign key (host_player_id) references public.room_players(id)
+  deferrable initially deferred;
+create table public.game_packs (
+  id uuid primary key default gen_random_uuid(),
+  owner_user_id uuid not null references auth.users(id) on delete cascade,
+  title text not null check (char_length(title) between 3 and 80),
+  description text,
+  mode text not null check (mode in ('choice_battle','mystery_files','future_simulator')),
+  visibility text not null default 'private'
+    check (visibility in ('private','unlisted')),
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 12
+  status text not null default 'draft'
+    check (status in ('draft','published','archived')),
+  current_version_id uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create table public.game_pack_versions (
+  id uuid primary key default gen_random_uuid(),
+  pack_id uuid not null references public.game_packs(id) on delete cascade,
+  version integer not null check (version > 0),
+  schema_version integer not null default 1,
+  content jsonb not null,
+  checksum text not null,
+  published_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique(pack_id, version)
+);
+alter table public.game_packs
+  add constraint game_packs_current_version_fk
+  foreign key (current_version_id) references public.game_pack_versions(id);
+create table public.game_sessions (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  pack_version_id uuid not null references public.game_pack_versions(id),
+  status public.session_status not null default 'active',
+  current_round_index integer not null default 0 check (current_round_index >= 0),
+  started_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+create table public.game_rounds (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references public.game_sessions(id) on delete cascade,
+  round_index integer not null check (round_index >= 0),
+  status public.round_status not null default 'active',
+  payload_snapshot jsonb not null,
+  deadline_at timestamptz,
+  revealed_at timestamptz,
+  unique(session_id, round_index)
+);
+create table public.round_submissions (
+  id uuid primary key default gen_random_uuid(),
+  round_id uuid not null references public.game_rounds(id) on delete cascade,
+  player_id uuid not null references public.room_players(id) on delete cascade,
+  payload jsonb not null,
+  idempotency_key uuid not null,
+  submitted_at timestamptz not null default now(),
+  accepted_at timestamptz not null default now(),
+  unique(round_id, player_id),
+  unique(player_id, idempotency_key)
+);
+create table public.score_ledger (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references public.game_sessions(id) on delete cascade,
+  player_id uuid not null references public.room_players(id) on delete cascade,
+  event_type text not null,
+  points_delta integer not null,
+  source_event_id uuid not null,
+  created_at timestamptz not null default now(),
+  unique(source_event_id, player_id)
+);
+create table public.room_events (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  actor_id uuid references auth.users(id),
+  event_type text not null,
+  payload jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index room_players_user_idx on public.room_players(user_id);
+create index sessions_room_idx on public.game_sessions(room_id, started_at desc);
+create index rounds_session_idx on public.game_rounds(session_id, round_index);
+create index submissions_round_idx on public.round_submissions(round_id);
+create index room_events_room_idx on public.room_events(room_id, created_at desc);
+Production migrations must additionally create reports, audit logs, indexes, retention jobs, RPC functions,
+constraints and RLS policies described below. The SQL is intentionally not a copy-paste-complete security
+migration: access policies depend on the final guest-session and room-membership implementation.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 13
+Required RPC / transactional functions
+ create_room(nickname, settings) — create guest profile, room, host seat, code and invite token in one transaction.
+ join_room(code_or_token, nickname) — validate active room, capacity, expiry, duplicate session and rate limit; allocate seat
+atomically.
+ set_player_ready(room_id, ready) — membership check and event emission.
+ start_game(room_id, pack_version_id) — host-only; require two active ready players; snapshot pack version; create session
+and first round.
+ submit_round(round_id, payload, idempotency_key) — validate seat, schema, active round and one submission per player.
+ reveal_round(round_id) — only when policy is met; atomically mark reveal and calculate score ledger entries.
+ advance_round(session_id) — host or deterministic game rule; enforce previous round revealed.
+ leave_room(room_id) / close_room(room_id) — validate membership/host and update presence/state.
+ get_room_state(room_id) — return only fields the caller is authorized to see; redact opponent submission until reveal.
+09. Security, privacy and abuse prevention
+Nickname-only does not mean anonymous or safe by default. A guest still needs a server-verifiable identity token. Do not
+treat a nickname, room code or client-generated UUID as proof of membership.
+Authentication and guest identity
+ Use Supabase anonymous sign-in to obtain a real auth.uid() and access token; persist the session securely using supported
+Supabase client storage.
+ Guest session is the player identity; nickname is a mutable display label and must never be used as a database key.
+ Rate-limit anonymous account creation, room creation, joins and content publishing.
+ Offer a clear reset-session control; explain that clearing local session storage may make a guest unable to resume.
+RLS and access policy requirements
+ Enable RLS on every exposed table; default deny.
+ Profiles: a user can read/update only their own profile; room peers may see only nickname/avatar fields through a safe view
+or RPC.
+ Rooms: members can read permitted room metadata; only authorized RPCs can mutate status, host, settings or invitation
+material.
+ Room players: members can see the two public seat summaries; users can update only their own presence through
+controlled RPC.
+ Game packs: owners manage drafts; private packs are not readable by non-owners except through a session's authorized
+server path.
+ Submissions: players can insert only their own submission for an active round; cannot select/read opponent payload before
+reveal.
+ Scores and events: clients cannot write score ledger or authoritative room events directly.
+ Service-role key must exist only in trusted server/Edge Function environment; never in Vite variables prefixed VITE_.
+Threat controls
+Threat Control
+Room-code guessing High-entropy random code, join throttling, generic failure response, expiry and abuse monitoring.
+Invitation leakage Unpredictable token; revoke/rotate; store hash; no indexable public room pages.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 14
+Threat Control
+Impersonation Auth UID-to-seat binding; server checks every mutation.
+Answer snooping RLS + server-filtered state; do not broadcast answer payloads before reveal.
+Replay / duplicate submit Idempotency keys, unique constraints and transaction checks.
+Score manipulation Server-side deterministic score ledger; client never writes points.
+XSS / unsafe custom text Escape rendered text; sanitize any rich text; prohibit arbitrary HTML/script in content schema.
+Spam / harassment Nickname filter, content reporting, block/leave, rate limits, moderation queue.
+Data exposure Minimize stored personal data; avoid phone/email/location; retention and deletion policy.
+Denial of service Per-user/IP limits at edge; payload size caps; concurrency safeguards and monitoring.
+Privacy defaults
+ Rooms are private and not listed publicly.
+ Do not collect precise location, contacts, phone number or date of birth for the core game.
+ Use only essential analytics; avoid recording private answer text in general analytics events.
+ Provide delete guest session / request data deletion workflow consistent with applicable law and Supabase capabilities.
+ Set retention: inactive waiting rooms expire; event logs have defined retention; user-generated packs can be deleted or
+archived.
+ Provide clear reporting and content warning mechanisms; custom packs are private unless explicitly shared.
+Because this product may be used by teenagers, avoid sexualized prompts, coercive challenges, dangerous dares,
+humiliation mechanics, or features that pressure users to disclose private information. Add reporting and exit
+controls to every game session.
+10. Realtime protocol and synchronization
+Realtime channel
+Use one private Supabase Realtime channel per room, with channel authorization based on authenticated membership.
+Realtime messages are hints/events; clients fetch canonical state from authorized RPC after joining, reconnecting or
+detecting a sequence gap.
+Event envelope
+{
+  "event_id": "uuid",
+  "room_id": "uuid",
+  "sequence": 42,
+  "type": "round.submitted",
+  "actor_player_id": "uuid",
+  "occurred_at": "server timestamp",
+  "payload": {
+    "round_id": "uuid",
+    "submitted": true
+  }
+}
+Never include private answer content in a pre-reveal broadcast. Broadcast minimal facts such as “Player B submitted”.
+Event types
+Event Client action
+room.player_joined Refresh lobby participants.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 15
+Event Client action
+room.player_left Update presence and reconnect grace timer.
+room.player_ready Update ready indicator.
+game.started Fetch canonical session and first round.
+round.submitted Show peer submitted state; keep choice hidden.
+round.revealed Fetch authorized revealed result and animate reveal.
+round.advanced Load next round.
+game.paused / resumed Update controls and timer display.
+game.completed Open recap.
+room.closed / expired Show closure state and exit.
+Reconnect algorithm
+ Detect channel status and browser online/offline events.
+ Show reconnecting state; do not allow a stale client to submit blindly.
+ Rejoin private room channel with current auth token.
+ Call get_room_state and replace local authoritative state.
+ Compare latest sequence number; ignore duplicate/older events.
+ Restore draft input locally only if round remains active and the server confirms no accepted submission.
+ Use bounded exponential backoff with jitter; after threshold, show retry and exit actions.
+Concurrency requirements
+Two simultaneous submissions must be handled in a transaction. Unique constraints enforce one accepted submission
+per player/round. The reveal function must lock the round row, verify both submissions (or timeout policy), transition once
+and write scoring events once. Use SELECT … FOR UPDATE or an equivalent transaction-safe pattern.
+Presence semantics
+Realtime presence is best-effort. Persist last_seen_at with a heartbeat at a conservative interval; treat a missing heartbeat
+as disconnected only after a grace period. Presence must not be used as authorization.
+11. API and server-side contracts
+Prefer typed RPC/Edge Function contracts. Every request includes the Supabase access token; every response uses a
+stable envelope and machine-readable error code.
+// Example: submitRound request
+{
+  "roundId": "uuid",
+  "payload": { "choiceId": "option_b" },
+  "idempotencyKey": "uuid"
+}
+// Success
+{
+  "ok": true,
+  "data": {
+    "submissionStatus": "accepted",
+    "ownSubmission": { "choiceId": "option_b" },
+    "opponentSubmitted": false
+  }
+}
+// Error
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 16
+{
+  "ok": false,
+  "error": {
+    "code": "ROUND_NOT_ACTIVE",
+    "message": "This round is no longer accepting answers."
+  }
+}
+Error taxonomy
+Code Meaning / UI response
+ROOM_NOT_FOUND Invalid, expired or unavailable code; use generic copy.
+ROOM_FULL Both seats are occupied.
+ROOM_EXPIRED Invite host to create a new room.
+NOT_ROOM_MEMBER Refresh authorization or return to join flow.
+NOT_HOST Show host-only action unavailable.
+ROUND_NOT_ACTIVE Refresh canonical round state.
+ALREADY_SUBMITTED Show accepted state; do not retry as new submission.
+INVALID_PAYLOAD Highlight validation error; preserve draft.
+RATE_LIMITED Show cooldown and retry guidance.
+VERSION_CONFLICT Fetch latest state and resolve stale action.
+INTERNAL_ERROR Show safe generic error and correlation ID.
+Custom content schema
+{
+  "schemaVersion": 1,
+  "mode": "choice_battle",
+  "title": "Our impossible choices",
+  "description": "A private custom pack",
+  "settings": {
+    "revealPolicy": "both_submitted",
+    "allowEditBeforeLock": false,
+    "roundTimerSeconds": null,
+    "scoring": "completion_plus_match"
+  },
+  "rounds": [{
+    "id": "round-1",
+    "type": "binary_choice",
+    "prompt": "Choose one adventure",
+    "options": [
+      {"id": "a", "label": "Explore a new city"},
+      {"id": "b", "label": "Relax by the sea"}
+    ],
+    "explanation": "Compare your choices after reveal."
+  }]
+}
+Validate content with a strict versioned schema. Reject unknown fields, oversized payloads, invalid references and
+unsupported prompt types. Keep a maximum pack size, maximum rounds and text-length limits configurable.
+12. Frontend architecture and repository
+structure
+duoquest/
+  apps/
+    web/
+      src/
+        app/                 # routes, providers, error boundaries
+        components/          # shared accessible UI
+        features/
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 17
+          auth/              # anonymous session, nickname
+          rooms/              # create, join, lobby, invite
+          games/              # engine shell, mode registry
+          choice-battle/
+          mystery-files/
+          future-simulator/
+          studio/             # custom pack editor and preview
+          recap/
+          settings/
+        lib/
+          supabase/           # client, generated database types
+          schemas/            # Zod schemas
+          realtime/           # channel + reconnect manager
+          api/                # typed RPC wrappers
+        styles/
+        tests/
+      public/
+  supabase/
+    migrations/
+    functions/
+      create-room/
+      join-room/
+      submit-round/
+      reveal-round/
+      moderate-content/
+    tests/
+  packages/
+    game-schema/
+    shared-types/
+    ui/
+  docs/
+  .github/workflows/
+  package.json
+Frontend state boundaries
+ Server state: room, participants, session, rounds, accepted submissions, scores; fetch through typed API and cache.
+ Realtime state: event stream and presence; events trigger invalidation/refetch or narrowly scoped state updates.
+ Local UI state: modal, animation, unsent draft choice, editor form state.
+ Persist only non-sensitive preferences locally; do not persist opponent answers or authoritative score.
+ Use route-level error boundaries and loading skeletons; avoid a single giant component per game mode.
+Game mode plug-in contract
+type GameModeDefinition = {
+  id: "choice_battle" | "mystery_files" | "future_simulator";
+  title: string;
+  validatePack: (input: unknown) => ValidationResult;
+  renderRound: (props: RoundViewProps) => React.ReactNode;
+  validateSubmission: (payload: unknown, round: Round) => ValidationResult;
+  buildRevealView: (round: Round, submissions: RevealedSubmission[]) => RevealModel;
+  calculateScore: (context: ScoringContext) => ScoreLedgerEntry[];
+};
+The browser may implement presentation and local pre-validation, but server-side validation and scoring remain
+authoritative. Do not ship scoring secrets or unrevealed mystery solutions in public client payloads.
+13. Analytics, observability and operations
+Product analytics events
+ landing_viewed, room_create_started, room_created, invite_copied, room_join_started, room_joined, room_join_failed.
+ lobby_ready, game_started, round_viewed, answer_submitted, round_revealed, game_completed, rematch_started.
+ pack_created, pack_previewed, pack_published, pack_shared, content_reported.
+ realtime_disconnected, realtime_reconnected, state_resync_completed, client_error.
+Operational dashboards
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 18
+Dashboard Track
+Availability Frontend uptime, Edge Function errors, database health and realtime connection failures.
+Room funnel Create-to-join conversion, join failure reason, time to second player.
+Gameplay Round completion, time to submit, session completion and mode usage.
+Latency RPC p50/p95/p99; event-to-visible latency; reconnect recovery time.
+Safety Reports by category, moderation backlog, repeat abuse, blocked invite attempts.
+Cost Database size, realtime connections/messages, Edge Function invocations, bandwidth.
+Incident response
+ Define owner and escalation path for production incidents.
+ Use correlation IDs in logs; never log raw private answer content by default.
+ Feature flags can disable a game mode, content publishing or room creation independently.
+ Have a safe maintenance mode and a rollback procedure for frontend and database migrations.
+ Back up production database and test restore procedures on a schedule.
+14. QA strategy and acceptance criteria
+Automated test layers
+Layer Required tests
+Unit Nickname/code validation; content schema; round transitions; scoring; timeout policy; idempotency.
+Component Choice states; submit disabled state; reveal; error recovery; keyboard/screen-reader labels.
+Integration RPC membership enforcement; RLS isolation; create/join transaction; submit/reveal concurrency.
+E2E Two browser contexts join one room, play all modes, disconnect/reconnect, finish and rematch.
+Security Unauthorized room read, opponent answer read, fake player ID, direct score write, token replay, oversized
+payload.
+Load Concurrent room creation/join, realtime fan-out, many active sessions, reconnect burst.
+Release acceptance criteria
+ Two independent devices can create/join the same private room using both code and invitation link.
+ Nickname-only guest identity survives refresh and reconnect for the configured session lifetime.
+ A third user cannot occupy a two-player room or read private room state.
+ Both players can submit independently; neither sees the other's answer before reveal.
+ Simultaneous submissions produce exactly one accepted submission per player and one reveal.
+ Network loss and reconnect restore the canonical round without duplicate score or answer.
+ All three game modes complete end-to-end using published immutable content versions.
+ Custom pack can be created, previewed, validated, published, selected and played.
+ RLS tests demonstrate that unauthorized users cannot read private packs, submissions or room data.
+ Moderation/report flow works; user can leave/close room and revoke invitation.
+ Critical paths pass on current mobile Safari/Chrome and desktop browsers.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 19
+ Accessibility smoke tests cover keyboard operation, focus, contrast and screen-reader naming.
+Definition of done
+A feature is done only when implementation, tests, authorization, loading/error/empty states, analytics, accessibility and
+documentation are complete. A happy-path demo alone is not acceptance.
+15. Deployment and environment configuration
+Environments
+Environment Purpose Controls
+Local Developer machine Local Supabase or isolated dev project; seeded test content; no
+production keys.
+Preview Pull-request / branch validation Separate Supabase staging project; synthetic data; preview URL
+protection.
+Production Real users Production Supabase project; restricted secrets; backups;
+monitoring; approved migrations.
+Environment variables
+# Frontend (public values only)
+VITE_SUPABASE_URL=https://<project-ref>.supabase.co
+VITE_SUPABASE_ANON_KEY=<publishable-anon-key>
+# Server / Edge Function secrets (NEVER expose to browser)
+SUPABASE_SERVICE_ROLE_KEY=<server-only-secret>
+ROOM_CODE_HMAC_SECRET=<strong-random-secret>
+INVITE_TOKEN_PEPPER=<strong-random-secret>
+SENTRY_DSN=<optional-error-monitoring-dsn>
+Use the current Supabase publishable/anon key as intended by the project configuration. The service-role secret
+bypasses RLS and must never be included in frontend environment variables, client bundles, screenshots or
+repository history.
+Deployment sequence
+ Create separate Supabase staging and production projects.
+ Apply reviewed migrations to staging; generate TypeScript database types.
+ Configure anonymous sign-in and allowed redirect URLs; verify session persistence.
+ Deploy Edge Functions and set server-side secrets.
+ Configure private Realtime channel authorization and test RLS.
+ Deploy Vercel preview; run two-device E2E and security smoke tests.
+ Promote tested build to production; apply backward-compatible migrations.
+ Configure custom domain, HTTPS, security headers, analytics and error monitoring.
+ Run post-deploy create/join/play/reconnect smoke test; keep rollback ready.
+Operational deployment notes
+ Pin dependencies and commit lockfile; enable automated dependency/security updates.
+ Use CI to lint, typecheck, test, build and run migration checks.
+ Never make destructive schema changes in the same release that still depends on the old schema; use
+expand-migrate-contract.
+ Use Vercel preview deployments for review, but do not point previews at production data.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 20
+ Configure Supabase database backups and periodically test restoration.
+ Set budget alerts and monitor Realtime and Edge Function usage.
+16. Delivery roadmap and backlog
+This is a staged delivery plan for a broad platform. Dates should be estimated after repository setup and team capacity are
+known.
+Stage Deliverables Exit gate
+A — Foundation Repo, design tokens, routes, Supabase environments, anonymous auth,
+profiles, CI.
+Build pipeline green; guest session
+works.
+B — Rooms Create/join by code and link, two seats, nickname, lobby, presence,
+expiry, host controls.
+Two devices reliably join and recover.
+C — Core game
+engine
+Sessions, rounds, submissions, reveal, score ledger, idempotency,
+reconnect.
+Choice Battle passes concurrency and
+E2E tests.
+D — All game
+modes
+Mystery Files case engine; Future Simulator scenarios; pack versioning. Each mode completes full session.
+E — Creator studio Custom pack editor, validation, preview, publish, duplicate, private
+sharing.
+Custom pack can be authored and
+played.
+F — Safety & polish Reports, nickname/content filtering, privacy settings, accessibility,
+analytics.
+Security and accessibility acceptance
+passed.
+G — Production
+launch
+Load tests, monitoring, backups, domain, incident playbook, rollout. Release checklist signed off.
+H — Expansion Optional accounts, PWA enhancements, achievements, cosmetics,
+curated pack library, localization.
+Separate product approval and usage
+evidence.
+Priority classification
+Priority Includes
+P0 — Release blocker Guest identity, room join, two-player authorization, server state machine, private answers, realtime recovery,
+core game, RLS, reports, deployment safety.
+P1 — Strong launch value All three modes, custom creator, pack versioning, recap, accessibility, analytics, host transfer, invite
+revocation.
+P2 — Expansion Account linking, PWA offline shell, curated pack library, achievements, themes, localization, additional player
+counts.
+P3 — Research only AI-assisted pack drafting with review, voice/video, public communities, marketplace, monetization.
+Suggested team ownership
+Role Ownership
+Product owner Scope, prioritization, game rules, acceptance and launch decision.
+Frontend engineer React app, design system, screens, game mode components, PWA.
+Backend engineer Supabase schema, RLS, RPC/Edge Functions, realtime, observability.
+QA engineer Two-device E2E, concurrency, security and accessibility testing.
+Designer Brand system, game flows, responsive UI, motion and usability.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 21
+17. Risks, trade-offs and decisions
+Risk / trade-off Mitigation / decision
+Nickname-only identity can be lost Use anonymous auth session; explain recovery limits; optional account linking later.
+Realtime is not guaranteed delivery Treat it as notification; canonical state fetch and sequence-based resync.
+Custom content can be abusive Private by default; validation, filtering, report queue and sharing revocation.
+Too many features delay launch Ship the complete core loop first; feature flags and staged roadmap.
+Client exposes unrevealed content Do not send secrets to client; use authorized RPC projections and RLS.
+Supabase Realtime cost / scale Measure message and connection patterns; keep events small; load test and set alerts.
+Teen audience and sensitive prompts Disallow dangerous, sexualized, coercive or humiliating challenges; provide leave/report controls.
+Compatibility score can be misread Label as playful game result, not a psychological or relationship assessment.
+Open implementation decisions
+ Exact Supabase project region and data residency requirements.
+ Whether room codes expire after a fixed interval or remain valid until room closure.
+ Default room idle expiry and reconnect grace period.
+ Whether Choice Battle allows answer edits before lock.
+ Whether Mystery Files is cooperative-only or supports a competitive score variant.
+ Whether custom packs can be shared by unlisted link in the first release.
+ Legal/privacy review requirements for target launch jurisdictions.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 22
+Appendix A — Example custom challenge
+payload
+{
+  "schemaVersion": 1,
+  "mode": "future_simulator",
+  "title": "The 48-Hour Dream Trip",
+  "description": "Build a fictional trip together.",
+  "settings": {
+    "revealPolicy": "both_submitted",
+    "allowEditBeforeLock": false,
+    "roundTimerSeconds": null,
+    "scoring": "completion"
+  },
+  "rounds": [
+    {
+      "id": "destination",
+      "type": "single_choice",
+      "prompt": "Choose the destination.",
+      "options": [
+        {"id": "tokyo", "label": "Tokyo"},
+        {"id": "rome", "label": "Rome"},
+        {"id": "bali", "label": "Bali"}
+      ]
+    },
+    {
+      "id": "pace",
+      "type": "single_choice",
+      "prompt": "Choose the trip's pace.",
+      "options": [
+        {"id": "explore", "label": "Explore all day"},
+        {"id": "slow", "label": "Relax and wander"}
+      ]
+    }
+  ]
+}
+The example is fictional and illustrates the content contract. Production validation must reject unsupported mode/type
+combinations and enforce text, option-count, payload-size and safety limits.
+Versioning rules
+ Published versions are immutable.
+ Editing a published pack creates a new draft/version.
+ An active session references a fixed version ID.
+ Deleting a pack does not silently mutate active sessions; define archival and retention semantics.
+ Exported JSON contains no room secrets, player IDs, private answers or session tokens.
+Appendix B — Production release checklist
+ ■ Product owner approved scope, copy, room rules and game content.
+ ■ Staging and production Supabase projects are separate.
+ ■ RLS enabled and tested on all exposed tables.
+ ■ Anonymous auth and guest session recovery tested.
+ ■ Room code and invite token entropy, expiry and throttling verified.
+ ■ Private Realtime channel authorization verified.
+ ■ Opponent answer secrecy verified before reveal.
+ ■ Concurrency and idempotency tests pass.
+ ■ Custom content validation, moderation and report workflows pass.
+ ■ Secrets are not present in frontend bundle or Git history.
+
+DUOQUEST FULL PRODUCT & ENGINEERING SPECIFICATION
+Product working document  Version 1.0 Page 23
+ ■ Vercel environment variables and domain configured.
+ ■ CI, error monitoring, logs and budget alerts enabled.
+ ■ Backups configured and restore process tested.
+ ■ Mobile and desktop E2E tests pass.
+ ■ Accessibility and reduced-motion checks pass.
+ ■ Privacy notice, terms, retention and deletion process reviewed.
+ ■ Rollback, maintenance mode and incident owner documented.
+End of specification  DUOQUEST v1.0
